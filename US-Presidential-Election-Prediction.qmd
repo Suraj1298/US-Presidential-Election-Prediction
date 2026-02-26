@@ -1,0 +1,223 @@
+---
+title: "Statistical Machine Learning - Assignment 2"
+author: "Suraj Bodhanandan Nhattuvetty - 23200338"
+format: pdf
+editor: visual
+---
+
+## Exercise 3 - Data Analysis
+
+Load the dataset
+
+```{r}
+load('data_assignment_2.RData')
+set.seed(1998)
+```
+
+### 1. Implement three models
+
+The following three models are used to perform the classification task:
+
+-   Support Vector Machines (SVM)
+
+-   Logistic Regression
+
+-   Random Forest
+
+These supervised learning models generally work well classification task which have numerical features.
+
+Before training the models, we check how the classes are distributed.
+
+```{r}
+library(plyr)
+#Select only numerical values
+elections_num <- elections[, -c(1,2)]
+count(elections_num$winner)
+```
+
+It can be seen that there is an imbalance between the classes, so an appropriate measure to check the performance of the models will be F1 score.
+
+We now only select numerical features from the dataset and split it into train and test datasets
+
+```{r}
+library(caret)
+
+#Split the dataset
+train_val <- createDataPartition(elections_num$winner, p = 0.80, list = FALSE)
+data <- elections_num[train_val,]
+data_test <- elections_num[-train_val,]
+```
+
+To prevent information leakage, the dataset is standardised
+
+```{r}
+#Standardise
+pre_scale <- preProcess(data, method = c("center", "scale"))
+data <- predict(pre_scale, data)
+data_test <- predict(pre_scale, data_test)
+```
+
+A 5-fold cross validation is decided on with 10 replications as this is a medium dataset and we require a good balance between complexity and computational cost.
+
+```{r}
+library(doParallel) #Library for parallel computing
+library(MLmetrics) #Library for getting ML metrics
+cl <- makeCluster(detectCores() - 2) #Keep 2 cores free
+registerDoParallel(cl)
+
+train_ctrl <- trainControl(method = "repeatedcv", number = 5, repeats = 10,
+                           summaryFunction = prSummary, classProbs = TRUE)
+```
+
+We use a SVM with radial kernel as it is more versatile. The hyperparameters C and $\sigma$ are also given higher values to be covered as it may lead to an optimum solution.
+
+```{r}
+#SVM
+#Grid for parameters
+tune_grid <- expand.grid(C = c(1, 10, 50, 100, 200),
+                         sigma = c(0.001, 0.005, 0.01, 0.05, 0.1))
+set.seed(1998)
+fit_svm_grbf <- train(winner ~ ., data = data,
+                      method = "svmRadial",
+                      metric = "F",
+                      trControl = train_ctrl,
+                      tuneGrid = tune_grid)
+
+
+plot(fit_svm_grbf)
+```
+
+```{r}
+#Metrics for SVM model
+fit_svm_grbf
+```
+
+The model selected has C = 200 and $\sigma$ = 0.001. The F1-score for this model is 0.9536871. This model has the highest F1-score as can be seen from the numerical and graphical summaries above.
+
+We now fit a logistic regression model and tune it. This logistic regression is implemented with automatic backward feature selection using AIC to reduce some of the variables as there are 27 of them. This may make the logistic model too complex.
+
+```{r, message=FALSE, warning=FALSE, echo = T, results = 'hide'}
+#Logistic regression
+set.seed(1998)
+fit_lr <- train(winner ~ ., data = data,
+                method = "glmStepAIC",
+                metric = "F",
+                family = "binomial",
+                direction = "backward",
+                trControl = train_ctrl)
+summary(fit_lr$finalModel)
+```
+
+```{r}
+#Summary of final logistic regression model
+summary(fit_lr$finalModel)
+```
+
+8 eight variables have been selected in the final model as seen above.
+
+```{r}
+#Metrics of final logistic regression model
+fit_lr
+```
+
+The F1-score for the selected model is 0.9570189.
+
+A random forest has to be implemented. now We have to also perform hyperparameter tuning, the number of variables considered is given the entire range (2-27) and the size of forest is given a medium range of values (100, 200, 500, 1000) so that there is a good balance of model complexity and computational cost. Increasing these values may lead to a better model but it will be at a very high computational cost.
+
+```{r}
+#For random forest
+# set grids of hyperparameters
+library(randomForest)
+
+ntree_set <- c(100, 200, 500, 1000)
+grid <- expand.grid( mtry = 2:(ncol(elections_num)-1) )
+
+out <- vector("list", length(ntree_set))
+for ( j in 1:length(ntree_set) ) {
+  set.seed(1998)
+  out[[j]] <- train(winner ~ .,
+                    trControl = train_ctrl,
+                    data = data,
+                    method = "rf",
+                    #metric = "ROC",
+                    metric = "F",
+                    tuneGrid = grid,
+                    ntree = ntree_set[j])
+
+}
+
+stopCluster(cl)
+```
+
+The optimum value for the hyperparameters are then found by looking at position where the F1-score is maximum.
+
+```{r}
+lapply(out, "[[", "bestTune")
+#Extract and tidy up F1-score values
+f_score <- sapply(out, "[[", c("results", "F"))
+colnames(f_score) <- ntree_set
+f_score <- cbind(grid, f_score)
+
+#Finding max score and its position
+f_score_new <- f_score[,-1]
+rf_max_fscore <- max(unlist(f_score_new))
+max_position <- which(f_score_new == rf_max_fscore, arr.ind = TRUE)
+```
+
+```{r}
+#Max F1-score and its position
+print(rf_max_fscore)
+print(max_position)
+```
+
+The 7th row and 3rd column means the optimal values are mtry = 8 and ntree = 500. This is further confirmed by looking at the graphical and numerical summaries below
+
+**Graphical summary**
+
+```{r}
+#Plot curves
+colors <- c("purple2", "forestgreen", "darkorange3", "deepskyblue3")
+matplot(f_score$mtry, f_score[,-1], type = "l", lwd = 2, lty = 1,col = colors)
+grid()
+legend("topright", legend = ntree_set, fill = colors, bty = "n")
+```
+
+**Numerical Summary**
+
+```{r}
+#Summary of random forest models
+names(out) <- paste0("ntree_", ntree_set)
+res <- resamples(out)
+summary(res)
+```
+
+Finally, all the models after hyperparameter tuning are then compared with each other to select the best model among them for prediction. We focus on the F1 score as there is a class imbalance in the dataset.
+
+```{r}
+#Comparison of all the models
+comp <- resamples(list(svm_grbf = fit_svm_grbf, lr1 = fit_lr, rf = out[[3]]))
+summary(comp)
+```
+
+The models are very close in terms of performance but the random forest model has a slightly higher F1-score compared to the rest. Therefore we select random forest as our final model.
+
+### 2. Generalised predictive performance
+
+We now use the selected random forest model to evaluate the generalised predictive performance.
+
+```{r}
+#Prediciting on test data
+set.seed(1998)
+class_hat <- predict(out[[3]], newdata = data_test)
+confusionMatrix(class_hat, data_test$winner)
+```
+
+```{r}
+#Calculate F1-score
+recall_pred <- 0.9495
+prec_pred <- 0.9400
+f1_pred <- (2 * recall_pred * prec_pred) / (recall_pred + prec_pred)
+f1_pred
+```
+
+We calculate the F1 score from the precision and recall of the predicted data. The resulting F1 score is very high meaning it has a good balance of precision (minimise false positives) and recall (minimise false negatives). This is important in our model as both classes are equally important and we should try to avoid misclassification as much as possible. Model will be able to accurately predict the whether the winner will be Biden or Trump in the majority of cases.
